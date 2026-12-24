@@ -13,7 +13,7 @@
     button { padding: 13px 16px; font-size: 14px; font-weight: bold; width: 100%; margin-top: 8px; cursor: pointer; border: none; border-radius: 8px; }
     #btnConnect { background: #0284c7; color: #fff; }
     #btnPrint { background: #059669; color: #fff; display: none; }
-    #btnClose { background: #e2e8f0; color: #334155; margin-top: 10px; font-size: 12px; padding: 10px; }
+    #btnBack { background: #0f172a; color: #fbbf24; margin-top: 10px; font-size: 14px; padding: 14px; }
   </style>
 </head>
 <body>
@@ -24,12 +24,14 @@
 
     <button id="btnConnect">1. Pair / Connect GOOJPRT</button>
     <button id="btnPrint">2. Print Receipt Again</button>
-    <button id="btnClose" onclick="window.close()">✕ Close Bridge</button>
+    <button id="btnBack" onclick="backToPos()">⬅️ Back to POS (Keep Alive)</button>
   </div>
 
   <script>
+    let savedDevice = null;
     let printCharacteristic = null;
     let receiptPayload = null;
+    let isPrinting = false;
 
     const PRINTER_SERVICES = [
       '000018f0-0000-1000-8000-00805f9b34fb',
@@ -51,33 +53,63 @@
         } catch (e) {
           statusEl.innerText = "Error: Invalid receipt data format.";
         }
-      } else {
-        receiptPayload = {
-          storeName: "CLOUDGO HARDWARE POS",
-          receiptNo: "OR-TEST-001",
-          date: new Date().toLocaleDateString('en-CA'),
-          paymentType: "Cash",
-          remarks: "Walk-in",
-          items: [
-            { name: "Semento (40kg)", qty: 2, unit: "sako", price: 240.00 },
-            { name: "Paint Brush 2in", qty: 1, unit: "pcs", price: 45.50 }
-          ],
-          grandTotal: 525.50
-        };
       }
     };
 
-    // Tanggapin ang mga susunod na resibo nang hindi nagre-reload ang page (Zero Re-Pairing!)
+    // Tanggapin ang mga susunod na resibo mula sa POS nang hindi nagre-reload ang tab
     window.addEventListener('message', async (event) => {
       if (!event.data || event.data.type !== 'CLOUDGO_PRINT') return;
       receiptPayload = event.data.payload;
 
-      if (printCharacteristic) {
+      if (savedDevice) {
         await printReceipt();
       } else {
         statusEl.innerText = `Ready to print ${receiptPayload.receiptNo || 'Receipt'}! Tap Connect below.`;
       }
     });
+
+    function backToPos() {
+      if (window.opener && !window.opener.closed) {
+        window.opener.focus();
+      }
+    }
+
+    // Pinipigilan ang Android Chrome na i-freeze ang background tab para tuloy-tuloy ang silent print
+    function keepTabAlive() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        gain.gain.value = 0.0001;
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+      } catch (e) {}
+    }
+
+    async function connectToGatt(device) {
+      statusEl.innerText = `Connecting to ${device.name || 'GOOJPRT'}...`;
+      const server = await device.gatt.connect();
+      const services = await server.getPrimaryServices();
+
+      printCharacteristic = null;
+      for (const service of services) {
+        const characteristics = await service.getCharacteristics();
+        for (const char of characteristics) {
+          if (char.properties.write || char.properties.writeWithoutResponse) {
+            printCharacteristic = char;
+            break;
+          }
+        }
+        if (printCharacteristic) break;
+      }
+
+      if (!printCharacteristic) {
+        throw new Error("Printer does not support BLE write.");
+      }
+    }
 
     btnConnect.addEventListener('click', async () => {
       try {
@@ -87,29 +119,19 @@
           optionalServices: PRINTER_SERVICES
         });
 
-        statusEl.innerText = `Connecting to ${device.name || 'Printer'}...`;
-        const server = await device.gatt.connect();
-        const services = await server.getPrimaryServices();
+        savedDevice = device;
+        savedDevice.addEventListener('gattserverdisconnected', () => {
+          printCharacteristic = null;
+          statusEl.innerText = "⏸️ Standby (Auto-reconnects on next print)";
+        });
 
-        for (const service of services) {
-          const characteristics = await service.getCharacteristics();
-          for (const char of characteristics) {
-            if (char.properties.write || char.properties.writeWithoutResponse) {
-              printCharacteristic = char;
-              break;
-            }
-          }
-          if (printCharacteristic) break;
-        }
+        await connectToGatt(savedDevice);
+        keepTabAlive();
 
-        if (printCharacteristic) {
-          statusEl.innerText = `Connected to ${device.name || 'Printer'}!`;
-          btnConnect.style.display = 'none';
-          btnPrint.style.display = 'block';
-          await printReceipt();
-        } else {
-          statusEl.innerText = "Error: Printer does not support BLE write.";
-        }
+        statusEl.innerText = `Connected to ${savedDevice.name || 'Printer'}!`;
+        btnConnect.style.display = 'none';
+        btnPrint.style.display = 'block';
+        await printReceipt();
       } catch (error) {
         statusEl.innerText = "Connection failed: " + error.message;
       }
@@ -118,10 +140,15 @@
     btnPrint.addEventListener('click', () => printReceipt());
 
     async function printReceipt() {
-      if (!printCharacteristic || !receiptPayload) return;
-      statusEl.innerText = "Printing receipt...";
+      if (!savedDevice || !receiptPayload || isPrinting) return;
+      isPrinting = true;
 
       try {
+        if (!savedDevice.gatt.connected || !printCharacteristic) {
+          await connectToGatt(savedDevice);
+        }
+
+        statusEl.innerText = "Printing receipt...";
         const encoder = new TextEncoder();
         const ESC = '\x1B';
 
@@ -130,7 +157,7 @@
         const ALIGN_LEFT = ESC + 'a\x00';
         const BOLD_ON = ESC + 'E\x01';
         const BOLD_OFF = ESC + 'E\x00';
-        const LINE = '--------------------------------\n'; // 32 chars for 58mm
+        const LINE = '--------------------------------\n';
 
         const storeName = String(receiptPayload.storeName || "CLOUDGO POS").toUpperCase();
         const orNo = receiptPayload.receiptNo || receiptPayload.orNo || "N/A";
@@ -172,7 +199,6 @@
         escpos += BOLD_ON + formatRow(totalLabel, "PHP " + grandTotal.toFixed(2)) + BOLD_OFF;
         escpos += LINE;
 
-        // Signature Line & Footer Branding
         escpos += ALIGN_LEFT;
         escpos += "\nReceived by / Signature:\n\n";
         escpos += "________________________________\n";
@@ -198,8 +224,16 @@
         }
 
         statusEl.innerText = "✅ Print Complete! Keep this tab open for instant next prints.";
+
+        // Ipaalam sa CloudGo POS tab na tapos nang mag-print
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage({ type: "CLOUDGO_PRINT_DONE" }, "*");
+        }
       } catch (err) {
         statusEl.innerText = "Print error: " + err.message;
+        btnConnect.style.display = 'block';
+      } finally {
+        isPrinting = false;
       }
     }
 
