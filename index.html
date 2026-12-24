@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>POS Bluetooth Print Bridge</title>
+  <style>
+    body { font-family: sans-serif; padding: 20px; max-width: 400px; margin: auto; text-align: center; }
+    button { padding: 15px 20px; font-size: 16px; width: 100%; margin-top: 10px; cursor: pointer; border: none; border-radius: 6px; }
+    #btnConnect { background: #007bff; color: white; }
+    #btnPrint { background: #28a745; color: white; display: none; }
+    #status { margin-top: 15px; font-size: 14px; color: #333; background: #f4f4f4; padding: 10px; border-radius: 5px; }
+  </style>
+</head>
+<body>
+
+  <h3>POS Thermal Print Bridge</h3>
+  <div id="status">Status: Ready. Waiting for printer...</div>
+
+  <button id="btnConnect">1. Pair / Connect GOOJPRT</button>
+  <button id="btnPrint">2. Print Receipt</button>
+
+  <script>
+    let printCharacteristic = null;
+    let receiptPayload = null;
+
+    // Karaniwang BLE Service & Characteristic UUIDs ng GOOJPRT / China Thermal Printers
+    const PRINTER_SERVICES = [
+      '000018f0-0000-1000-8000-00805f9b34fb',
+      '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+      'e7810a71-73ae-499d-8c15-faa9aef0c3f2'
+    ];
+
+    const statusEl = document.getElementById('status');
+    const btnConnect = document.getElementById('btnConnect');
+    const btnPrint = document.getElementById('btnPrint');
+
+    // Kunin ang data mula sa URL parameter (?data=...)
+    window.onload = () => {
+      const params = new URLSearchParams(window.location.search);
+      const encodedData = params.get('data');
+      if (encodedData) {
+        try {
+          receiptPayload = JSON.parse(decodeURIComponent(encodedData));
+          statusEl.innerText = "Receipt data loaded! Connect printer to print.";
+        } catch (e) {
+          statusEl.innerText = "Error: Invalid receipt data format.";
+        }
+      } else {
+        // Sample test data kung binuksan nang direkta ang bridge
+        receiptPayload = {
+          storeName: "HARDWARE & GENERAL STORE",
+          address: "Talisay, Batangas",
+          receiptNo: "OR-000123",
+          date: new Date().toLocaleString(),
+          items: [
+            { name: "Cement 40kg", qty: 2, price: 240.00 },
+            { name: "Paint Brush 2in", qty: 1, price: 45.50 }
+          ],
+          total: 525.50,
+          cash: 600.00,
+          change: 74.50
+        };
+      }
+    };
+
+    // Connect sa Bluetooth Printer
+    btnConnect.addEventListener('click', async () => {
+      try {
+        statusEl.innerText = "Scanning for Bluetooth printers...";
+        const device = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: PRINTER_SERVICES
+        });
+
+        statusEl.innerText = `Connecting to ${device.name}...`;
+        const server = await device.gatt.connect();
+        const services = await server.getPrimaryServices();
+
+        // Hanapin ang writable characteristic
+        for (const service of services) {
+          const characteristics = await service.getCharacteristics();
+          for (const char of characteristics) {
+            if (char.properties.write || char.properties.writeWithoutResponse) {
+              printCharacteristic = char;
+              break;
+            }
+          }
+          if (printCharacteristic) break;
+        }
+
+        if (printCharacteristic) {
+          statusEl.innerText = `Connected to ${device.name}!`;
+          btnConnect.style.display = 'none';
+          btnPrint.style.display = 'block';
+          // Auto-print agad kung may dalang data mula sa POS
+          if (window.location.search.includes('data=')) {
+            await printReceipt();
+          }
+        } else {
+          statusEl.innerText = "Error: Printer does not support BLE write.";
+        }
+      } catch (error) {
+        statusEl.innerText = "Connection failed: " + error.message;
+      }
+    });
+
+    btnPrint.addEventListener('click', printReceipt);
+
+    // ESC/POS Builder at Chunked Sender (58mm = 32 characters max width)
+    async function printReceipt() {
+      if (!printCharacteristic || !receiptPayload) return;
+      statusEl.innerText = "Printing...";
+
+      const encoder = new TextEncoder();
+      const ESC = '\x1B';
+      const GS = '\x1D';
+
+      // Commands
+      const INIT = ESC + '@';
+      const ALIGN_CENTER = ESC + 'a\x01';
+      const ALIGN_LEFT = ESC + 'a\x00';
+      const BOLD_ON = ESC + 'E\x01';
+      const BOLD_OFF = ESC + 'E\x00';
+      const LINE = '--------------------------------\n'; // 32 chars
+
+      let escpos = INIT;
+      escpos += ALIGN_CENTER + BOLD_ON + (receiptPayload.storeName || "STORE NAME") + '\n' + BOLD_OFF;
+      if (receiptPayload.address) escpos += receiptPayload.address + '\n';
+      escpos += LINE;
+
+      escpos += ALIGN_LEFT;
+      escpos += `OR#: ${receiptPayload.receiptNo}\n`;
+      escpos += `Date: ${receiptPayload.date}\n`;
+      escpos += LINE;
+
+      // Items Loop (32-char column formatting)
+      receiptPayload.items.forEach(item => {
+        const lineTotal = (item.qty * item.price).toFixed(2);
+        escpos += `${item.name}\n`;
+        const qtyText = `  ${item.qty} x ${item.price.toFixed(2)}`;
+        const spaceCount = Math.max(1, 32 - qtyText.length - lineTotal.length);
+        escpos += qtyText + ' '.repeat(spaceCount) + lineTotal + '\n';
+      });
+
+      escpos += LINE;
+      escpos += BOLD_ON + formatRow("TOTAL:", receiptPayload.total.toFixed(2)) + BOLD_OFF;
+      escpos += formatRow("CASH:", receiptPayload.cash.toFixed(2));
+      escpos += formatRow("CHANGE:", receiptPayload.change.toFixed(2));
+      escpos += LINE;
+
+      escpos += ALIGN_CENTER + "Thank you for your purchase!\n\n\n\n";
+
+      const dataBytes = encoder.encode(escpos);
+
+      // I-send nang pa-20 bytes (BLE MTU limit) para hindi ma-corrupt ang print
+      const CHUNK_SIZE = 20;
+      for (let i = 0; i < dataBytes.length; i += CHUNK_SIZE) {
+        const chunk = dataBytes.slice(i, i + CHUNK_SIZE);
+        await printCharacteristic.writeValue(chunk);
+        await new Promise(resolve => setTimeout(resolve, 20)); // Maliit na delay para sa buffer
+      }
+
+      statusEl.innerText = "Print Complete!";
+    }
+
+    function formatRow(label, value) {
+      const spaceCount = Math.max(1, 32 - label.length - value.length);
+      return label + ' '.repeat(spaceCount) + value + '\n';
+    }
+  </script>
+</body>
+</html>
