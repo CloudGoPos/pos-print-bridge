@@ -24,7 +24,7 @@
 
     <button id="btnConnect">1. Pair / Connect GOOJPRT</button>
     <button id="btnPrint">2. Print Receipt Again</button>
-    <button id="btnClose" onclick="window.close()">✕ Back to POS</button>
+    <button id="btnClose" onclick="window.close()">✕ Close Bridge</button>
   </div>
 
   <script>
@@ -67,6 +67,18 @@
       }
     };
 
+    // Tanggapin ang mga susunod na resibo nang hindi nagre-reload ang page (Zero Re-Pairing!)
+    window.addEventListener('message', async (event) => {
+      if (!event.data || event.data.type !== 'CLOUDGO_PRINT') return;
+      receiptPayload = event.data.payload;
+
+      if (printCharacteristic) {
+        await printReceipt();
+      } else {
+        statusEl.innerText = `Ready to print ${receiptPayload.receiptNo || 'Receipt'}! Tap Connect below.`;
+      }
+    });
+
     btnConnect.addEventListener('click', async () => {
       try {
         statusEl.innerText = "Scanning for Bluetooth printers...";
@@ -94,7 +106,7 @@
           statusEl.innerText = `Connected to ${device.name || 'Printer'}!`;
           btnConnect.style.display = 'none';
           btnPrint.style.display = 'block';
-          await printReceipt(window.location.search.includes('data='));
+          await printReceipt();
         } else {
           statusEl.innerText = "Error: Printer does not support BLE write.";
         }
@@ -103,9 +115,9 @@
       }
     });
 
-    btnPrint.addEventListener('click', () => printReceipt(false));
+    btnPrint.addEventListener('click', () => printReceipt());
 
-    async function printReceipt(autoCloseAfter = false) {
+    async function printReceipt() {
       if (!printCharacteristic || !receiptPayload) return;
       statusEl.innerText = "Printing receipt...";
 
@@ -160,9 +172,17 @@
         escpos += BOLD_ON + formatRow(totalLabel, "PHP " + grandTotal.toFixed(2)) + BOLD_OFF;
         escpos += LINE;
 
+        // Signature Line & Footer Branding
+        escpos += ALIGN_LEFT;
+        escpos += "\nReceived by / Signature:\n\n";
+        escpos += "________________________________\n";
+        escpos += ALIGN_CENTER + `${customer}\n`;
+        escpos += LINE;
+
         escpos += ALIGN_CENTER + (isClearance
-          ? "Account Settled in Full.\nThank you!\n\n\n\n"
-          : "Thank you for your purchase!\n\n\n\n");
+          ? "Account Settled in Full.\n"
+          : "Thank you for your purchase!\n");
+        escpos += "Powered by CloudGo POS\n\n\n\n";
 
         const dataBytes = encoder.encode(escpos);
         const CHUNK_SIZE = 20;
@@ -177,10 +197,7 @@
           await new Promise(resolve => setTimeout(resolve, 20));
         }
 
-        statusEl.innerText = "✅ Print Complete!";
-        if (autoCloseAfter) {
-          setTimeout(() => window.close(), 1500);
-        }
+        statusEl.innerText = "✅ Print Complete! Keep this tab open for instant next prints.";
       } catch (err) {
         statusEl.innerText = "Print error: " + err.message;
       }
