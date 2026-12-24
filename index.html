@@ -3,28 +3,34 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>POS Bluetooth Print Bridge</title>
+  <title>CloudGo POS Print Bridge</title>
   <style>
-    body { font-family: sans-serif; padding: 20px; max-width: 400px; margin: auto; text-align: center; }
-    button { padding: 15px 20px; font-size: 16px; width: 100%; margin-top: 10px; cursor: pointer; border: none; border-radius: 6px; }
-    #btnConnect { background: #007bff; color: white; }
-    #btnPrint { background: #28a745; color: white; display: none; }
-    #status { margin-top: 15px; font-size: 14px; color: #333; background: #f4f4f4; padding: 10px; border-radius: 5px; }
+    * { box-sizing: border-box; font-family: Arial, sans-serif; }
+    body { background: #f1f5f9; padding: 16px; max-width: 380px; margin: auto; text-align: center; color: #1e293b; }
+    .card { background: #fff; border-radius: 12px; padding: 20px; box-shadow: 0 4px 14px rgba(15,23,42,0.1); }
+    h3 { margin: 0 0 10px; color: #0f172a; font-size: 17px; }
+    #status { margin: 12px 0; font-size: 13px; font-weight: bold; color: #334155; background: #f8fafc; border: 1px solid #e2e8f0; padding: 10px; border-radius: 8px; }
+    button { padding: 13px 16px; font-size: 14px; font-weight: bold; width: 100%; margin-top: 8px; cursor: pointer; border: none; border-radius: 8px; }
+    #btnConnect { background: #0284c7; color: #fff; }
+    #btnPrint { background: #059669; color: #fff; display: none; }
+    #btnClose { background: #e2e8f0; color: #334155; margin-top: 10px; font-size: 12px; padding: 10px; }
   </style>
 </head>
 <body>
 
-  <h3>POS Thermal Print Bridge</h3>
-  <div id="status">Status: Ready. Waiting for printer...</div>
+  <div class="card">
+    <h3>🖨️ CloudGo Thermal Print Bridge</h3>
+    <div id="status">Status: Ready. Waiting for printer...</div>
 
-  <button id="btnConnect">1. Pair / Connect GOOJPRT</button>
-  <button id="btnPrint">2. Print Receipt</button>
+    <button id="btnConnect">1. Pair / Connect GOOJPRT</button>
+    <button id="btnPrint">2. Print Receipt Again</button>
+    <button id="btnClose" onclick="window.close()">✕ Back to POS</button>
+  </div>
 
   <script>
     let printCharacteristic = null;
     let receiptPayload = null;
 
-    // Karaniwang BLE Service & Characteristic UUIDs ng GOOJPRT / China Thermal Printers
     const PRINTER_SERVICES = [
       '000018f0-0000-1000-8000-00805f9b34fb',
       '49535343-fe7d-4ae5-8fa9-9fafd205e455',
@@ -35,36 +41,32 @@
     const btnConnect = document.getElementById('btnConnect');
     const btnPrint = document.getElementById('btnPrint');
 
-    // Kunin ang data mula sa URL parameter (?data=...)
     window.onload = () => {
       const params = new URLSearchParams(window.location.search);
       const encodedData = params.get('data');
       if (encodedData) {
         try {
           receiptPayload = JSON.parse(decodeURIComponent(encodedData));
-          statusEl.innerText = "Receipt data loaded! Connect printer to print.";
+          statusEl.innerText = `Ready to print ${receiptPayload.receiptNo || receiptPayload.orNo || 'Receipt'}! Tap Connect below.`;
         } catch (e) {
           statusEl.innerText = "Error: Invalid receipt data format.";
         }
       } else {
-        // Sample test data kung binuksan nang direkta ang bridge
         receiptPayload = {
-          storeName: "HARDWARE & GENERAL STORE",
-          address: "Talisay, Batangas",
-          receiptNo: "OR-000123",
-          date: new Date().toLocaleString(),
+          storeName: "CLOUDGO HARDWARE POS",
+          receiptNo: "OR-TEST-001",
+          date: new Date().toLocaleDateString('en-CA'),
+          paymentType: "Cash",
+          remarks: "Walk-in",
           items: [
-            { name: "Cement 40kg", qty: 2, price: 240.00 },
-            { name: "Paint Brush 2in", qty: 1, price: 45.50 }
+            { name: "Semento (40kg)", qty: 2, unit: "sako", price: 240.00 },
+            { name: "Paint Brush 2in", qty: 1, unit: "pcs", price: 45.50 }
           ],
-          total: 525.50,
-          cash: 600.00,
-          change: 74.50
+          grandTotal: 525.50
         };
       }
     };
 
-    // Connect sa Bluetooth Printer
     btnConnect.addEventListener('click', async () => {
       try {
         statusEl.innerText = "Scanning for Bluetooth printers...";
@@ -73,11 +75,10 @@
           optionalServices: PRINTER_SERVICES
         });
 
-        statusEl.innerText = `Connecting to ${device.name}...`;
+        statusEl.innerText = `Connecting to ${device.name || 'Printer'}...`;
         const server = await device.gatt.connect();
         const services = await server.getPrimaryServices();
 
-        // Hanapin ang writable characteristic
         for (const service of services) {
           const characteristics = await service.getCharacteristics();
           for (const char of characteristics) {
@@ -90,13 +91,10 @@
         }
 
         if (printCharacteristic) {
-          statusEl.innerText = `Connected to ${device.name}!`;
+          statusEl.innerText = `Connected to ${device.name || 'Printer'}!`;
           btnConnect.style.display = 'none';
           btnPrint.style.display = 'block';
-          // Auto-print agad kung may dalang data mula sa POS
-          if (window.location.search.includes('data=')) {
-            await printReceipt();
-          }
+          await printReceipt(window.location.search.includes('data='));
         } else {
           statusEl.innerText = "Error: Printer does not support BLE write.";
         }
@@ -105,63 +103,87 @@
       }
     });
 
-    btnPrint.addEventListener('click', printReceipt);
+    btnPrint.addEventListener('click', () => printReceipt(false));
 
-    // ESC/POS Builder at Chunked Sender (58mm = 32 characters max width)
-    async function printReceipt() {
+    async function printReceipt(autoCloseAfter = false) {
       if (!printCharacteristic || !receiptPayload) return;
-      statusEl.innerText = "Printing...";
+      statusEl.innerText = "Printing receipt...";
 
-      const encoder = new TextEncoder();
-      const ESC = '\x1B';
-      const GS = '\x1D';
+      try {
+        const encoder = new TextEncoder();
+        const ESC = '\x1B';
 
-      // Commands
-      const INIT = ESC + '@';
-      const ALIGN_CENTER = ESC + 'a\x01';
-      const ALIGN_LEFT = ESC + 'a\x00';
-      const BOLD_ON = ESC + 'E\x01';
-      const BOLD_OFF = ESC + 'E\x00';
-      const LINE = '--------------------------------\n'; // 32 chars
+        const INIT = ESC + '@';
+        const ALIGN_CENTER = ESC + 'a\x01';
+        const ALIGN_LEFT = ESC + 'a\x00';
+        const BOLD_ON = ESC + 'E\x01';
+        const BOLD_OFF = ESC + 'E\x00';
+        const LINE = '--------------------------------\n'; // 32 chars for 58mm
 
-      let escpos = INIT;
-      escpos += ALIGN_CENTER + BOLD_ON + (receiptPayload.storeName || "STORE NAME") + '\n' + BOLD_OFF;
-      if (receiptPayload.address) escpos += receiptPayload.address + '\n';
-      escpos += LINE;
+        const storeName = String(receiptPayload.storeName || "CLOUDGO POS").toUpperCase();
+        const orNo = receiptPayload.receiptNo || receiptPayload.orNo || "N/A";
+        const dateStr = receiptPayload.date || "";
+        const payType = receiptPayload.paymentType || "Cash";
+        const customer = receiptPayload.remarks || receiptPayload.customer || "Walk-in";
+        const grandTotal = Number(receiptPayload.grandTotal ?? receiptPayload.total ?? 0);
+        const isClearance = orNo === "UTANG-CLEARANCE";
 
-      escpos += ALIGN_LEFT;
-      escpos += `OR#: ${receiptPayload.receiptNo}\n`;
-      escpos += `Date: ${receiptPayload.date}\n`;
-      escpos += LINE;
+        let escpos = INIT;
+        escpos += ALIGN_CENTER + BOLD_ON + storeName + '\n' + BOLD_OFF;
+        escpos += (isClearance ? "Utang Clearance Receipt\n" : "Official Sales Acknowledgement\n");
+        escpos += LINE;
 
-      // Items Loop (32-char column formatting)
-      receiptPayload.items.forEach(item => {
-        const lineTotal = (item.qty * item.price).toFixed(2);
-        escpos += `${item.name}\n`;
-        const qtyText = `  ${item.qty} x ${item.price.toFixed(2)}`;
-        const spaceCount = Math.max(1, 32 - qtyText.length - lineTotal.length);
-        escpos += qtyText + ' '.repeat(spaceCount) + lineTotal + '\n';
-      });
+        escpos += ALIGN_LEFT;
+        if (!isClearance) escpos += `OR No: ${orNo}\n`;
+        escpos += `Date: ${dateStr}\n`;
+        escpos += `Payment: ${payType}\n`;
+        escpos += `Customer: ${customer}\n`;
+        escpos += LINE;
 
-      escpos += LINE;
-      escpos += BOLD_ON + formatRow("TOTAL:", receiptPayload.total.toFixed(2)) + BOLD_OFF;
-      escpos += formatRow("CASH:", receiptPayload.cash.toFixed(2));
-      escpos += formatRow("CHANGE:", receiptPayload.change.toFixed(2));
-      escpos += LINE;
+        const items = Array.isArray(receiptPayload.items) ? receiptPayload.items : [];
+        items.forEach(item => {
+          const qty = Number(item.qty || 0);
+          const price = Number(item.price || 0);
+          const unit = item.unit || 'pcs';
+          const lineTotal = Number(item.subtotal ?? (qty * price)).toFixed(2);
 
-      escpos += ALIGN_CENTER + "Thank you for your purchase!\n\n\n\n";
+          escpos += `${item.name || 'Item'}\n`;
+          const qtyText = isClearance
+            ? `  Settled OR`
+            : `  ${qty} ${unit} x ${price.toFixed(2)}`;
+          const spaceCount = Math.max(1, 32 - qtyText.length - lineTotal.length);
+          escpos += qtyText + ' '.repeat(spaceCount) + lineTotal + '\n';
+        });
 
-      const dataBytes = encoder.encode(escpos);
+        escpos += LINE;
+        const totalLabel = isClearance ? "TOTAL CLEARED:" : "TOTAL:";
+        escpos += BOLD_ON + formatRow(totalLabel, "PHP " + grandTotal.toFixed(2)) + BOLD_OFF;
+        escpos += LINE;
 
-      // I-send nang pa-20 bytes (BLE MTU limit) para hindi ma-corrupt ang print
-      const CHUNK_SIZE = 20;
-      for (let i = 0; i < dataBytes.length; i += CHUNK_SIZE) {
-        const chunk = dataBytes.slice(i, i + CHUNK_SIZE);
-        await printCharacteristic.writeValue(chunk);
-        await new Promise(resolve => setTimeout(resolve, 20)); // Maliit na delay para sa buffer
+        escpos += ALIGN_CENTER + (isClearance
+          ? "Account Settled in Full.\nThank you!\n\n\n\n"
+          : "Thank you for your purchase!\n\n\n\n");
+
+        const dataBytes = encoder.encode(escpos);
+        const CHUNK_SIZE = 20;
+
+        for (let i = 0; i < dataBytes.length; i += CHUNK_SIZE) {
+          const chunk = dataBytes.slice(i, i + CHUNK_SIZE);
+          if (printCharacteristic.properties.writeWithoutResponse) {
+            await printCharacteristic.writeValueWithoutResponse(chunk);
+          } else {
+            await printCharacteristic.writeValue(chunk);
+          }
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+
+        statusEl.innerText = "✅ Print Complete!";
+        if (autoCloseAfter) {
+          setTimeout(() => window.close(), 1500);
+        }
+      } catch (err) {
+        statusEl.innerText = "Print error: " + err.message;
       }
-
-      statusEl.innerText = "Print Complete!";
     }
 
     function formatRow(label, value) {
